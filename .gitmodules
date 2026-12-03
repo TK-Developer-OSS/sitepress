@@ -1,0 +1,4 @@
+[submodule "nodephp"]
+	path = nodephp
+	url = https://github.com/TK-Developer-OSS/nodephp.git
+	branch = dev

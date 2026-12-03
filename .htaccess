@@ -1,0 +1,11 @@
+# sitepress: 入口は index.php だけ。それ以外の PHP・ソース類は直接実行・取得させない。
+Options -Indexes
+<FilesMatch "\.(php|phtml|phar|ts|js|json|md|lock|sqlite|nodephp|log|bak|new|old)$">
+    Require all denied
+</FilesMatch>
+<Files "index.php">
+    Require all granted
+</Files>
+<FilesMatch "^\.">
+    Require all denied
+</FilesMatch>
