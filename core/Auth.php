@@ -7,6 +7,9 @@
  * - 試行回数の制限: 同じ IP か同じログイン名で 15 分に 5 回失敗したら、15 分ログインできない。成功するとそのログイン名の記録は消す(IP の記録は残す)。
  *   記録は DB の外のファイル(data/auth/)。値はハッシュにして持つ(IP やログイン名をそのまま書かない)。
  * - ログインの状態は 12 時間で切れる(セッション自体は 2 時間操作が無ければ切れる)。
+ * - パスワードを変えたら、ほかの場所のセッションを切る(OWASP ASVS 3.3)。ユーザーごとの「世代」を data/auth/ のファイルに持ち、
+ *   ログインのときの世代をセッションに入れる。パスワードの変更で世代を 1 つ進め、本人のセッションだけ新しい世代に合わせる。
+ *   user() は DB を引かないので、照合はこの小さなファイルを 1 つ読むだけ。
  * - ユーザーの表(users)は TS の DB の層が読む。ここはハッシュの照合とセッションだけを受け持つ。
  */
 declare(strict_types=1);
@@ -47,6 +50,9 @@ final class Auth
             return null;
         }
         if (time() - $a['at'] > self::LIFETIME) {
+            return null;
+        }
+        if (($a['g'] ?? 0) !== self::generation($a['id'])) {
             return null;
         }
         return ['id' => $a['id'], 'login' => (string)($a['login'] ?? ''), 'name' => (string)($a['name'] ?? '')];
@@ -146,22 +152,65 @@ final class Auth
         }
         self::clear('login:' . strtolower($login));
         Session::regenerate();
-        Session::setRaw(self::KEY, ['id' => $user['id'], 'login' => $user['login'], 'name' => $user['name'], 'at' => time()]);
+        Session::setRaw(self::KEY, ['id' => $user['id'], 'login' => $user['login'], 'name' => $user['name'], 'at' => time(), 'g' => self::generation($user['id'])]);
         return 0;
     }
 
-    /** 表示名などを変えたとき(セッションの中の値を合わせる)。パスワードを変えたときは ID も作り直す */
+    /** 表示名などを変えたとき(セッションの中の値を合わせる)。パスワードを変えたときは ID も作り直し、世代を進めてほかの場所のセッションを切る */
     public static function refresh(string $login, string $name, bool $regenerate): void
     {
         $u = self::user();
         if ($u === null) {
             return;
         }
+        $a = Session::raw(self::KEY);
+        $g = is_array($a) ? (int)($a['g'] ?? 0) : 0;
         if ($regenerate) {
+            $g = self::bumpGeneration($u['id']);
             Session::regenerate();
         }
-        $a = Session::raw(self::KEY);
-        Session::setRaw(self::KEY, ['id' => $u['id'], 'login' => $login, 'name' => $name, 'at' => is_array($a) ? (int)$a['at'] : time()]);
+        Session::setRaw(self::KEY, ['id' => $u['id'], 'login' => $login, 'name' => $name, 'at' => is_array($a) ? (int)$a['at'] : time(), 'g' => $g]);
+    }
+
+    // ---- セッションの世代(パスワードの変更でほかの場所のセッションを切る)
+
+    /** 世代のファイル(試行回数の記録 *.json とは別の拡張子。記録を消しても世代は消えない) */
+    private static function generationFile(int $id): ?string
+    {
+        $f = self::file('gen:' . $id);
+        return $f === null ? null : substr($f, 0, -5) . '.gen';
+    }
+
+    /** ユーザーの今の世代(ファイルが無ければ 0) */
+    private static function generation(int $id): int
+    {
+        $f = self::generationFile($id);
+        if ($f === null || !is_file($f)) {
+            return 0;
+        }
+        return (int)@file_get_contents($f);
+    }
+
+    /** 世代を 1 つ進めて、新しい世代を返す */
+    private static function bumpGeneration(int $id): int
+    {
+        $f = self::generationFile($id);
+        if ($f === null) {
+            return 0;
+        }
+        $h = @fopen($f, 'c+');
+        if ($h === false) {
+            throw new \RuntimeException('cannot update the session generation');
+        }
+        flock($h, LOCK_EX);
+        $g = (int)stream_get_contents($h) + 1;
+        ftruncate($h, 0);
+        rewind($h);
+        fwrite($h, (string)$g);
+        fflush($h);
+        flock($h, LOCK_UN);
+        fclose($h);
+        return $g;
     }
 
     public static function logout(): void

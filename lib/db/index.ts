@@ -22,7 +22,7 @@ const ITEM_SLUG = /^[A-Za-z0-9_-]{1,64}$/
 const MAX_LIMIT = 200
 const MAX_DEPTH = 10
 const FIXED_COLS = ['id', 'slug', 'title', 'status', 'sort', 'created_at', 'updated_at', 'published_at']
-const RESERVED_KEYS = ['id', 'slug', 'title', 'body', 'status', 'sort', 'type', 'list', 'owner']
+const RESERVED_KEYS = ['id', 'slug', 'title', 'body', 'status', 'sort', 'type', 'list', 'owner', 'created_at', 'updated_at', 'published_at']
 
 // ------------------------------------------------------------------ 接続
 

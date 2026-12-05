@@ -14,11 +14,13 @@
  *                          (入口の記事か、無ければ最初の記事。{{category}}・{{title}}・{{url}}・{{fields.x}})
  *   /<slug>                カテゴリーでなければ、その slug の固定ページ(home のほか)
  *   /search?q=…            サイト内検索(同じ名前のカテゴリーが無いとき)。記事・固定ページ・詳細ページの読み込み元のリストのレコードを、名前と本文で探す
+ * 検索ページとサイト内検索は、結果の部分を region('search') にし、検索フォームとページ送りでその部分だけを取り替える(#46。JS が動かなければ普通の画面遷移)。
  * 普通の記事の本文に {{search_form}} と書くと、そこにカテゴリーの検索ページのフォームが入る(/ramen の Top 10 の記事など)。
  * 記事は仮想データベース articles のリスト articles。公開中のものだけが見える(DB の層が公開側を読み取りだけにしている)。
  * ページの有無の判定(404)は、ここ(render の中)で行う。
  */
 import { html, request, notFound, redirect, HTML, type SafeHtml } from 'sitepress'
+import { region } from 'nodephp:html'
 import { db } from '../lib/db/index.ts'
 import type { Block, CategoryDef, FieldDef, NodeDef, RecordFull, RecordItem } from '../lib/db/types.ts'
 import { renderBlocks } from '../lib/recordView.ts'
@@ -249,8 +251,14 @@ function searchUrl(action: string, f: Filters, page: number): string {
 
 const INPUT_CLASS = 'w-full border border-gray-300 rounded px-3 py-2 bg-white'
 
-/** 検索フォーム(コードで作る部品)。選択肢はプルダウン、チェックボックスは Any / Yes のプルダウン、ラジオボタンは All 付きのラジオボタン */
-function searchForm(action: string, filters: FieldDef[], f: Filters): SafeHtml {
+/** 切り替えの印(region の中で使う部品だけに付ける) */
+const navAttr = (nav: string) => (nav ? html` data-np-nav="${nav}"` : '')
+
+/**
+ * 検索フォーム(コードで作る部品)。選択肢はプルダウン、チェックボックスは Any / Yes のプルダウン、ラジオボタンは All 付きのラジオボタン。
+ * nav は切り替える region の名前(検索ページの中で使うとき)。記事の本文に入れるときは空で、普通に検索ページへ移る。
+ */
+function searchForm(action: string, filters: FieldDef[], f: Filters, nav = ''): SafeHtml {
   const label = (text: string, input: SafeHtml) => html`<label class="block"><span class="block text-sm font-semibold mb-1">${text}</span>${input}</label>`
   const selects = filters.filter(x => x.input !== 'radio').map(x => {
     const v = f.values[x.key] ?? ''
@@ -262,20 +270,20 @@ function searchForm(action: string, filters: FieldDef[], f: Filters): SafeHtml {
     const opts = [{ value: '', label: 'All' }, ...x.options]
     return html`<fieldset class="mt-4"><legend class="text-sm font-semibold mb-1">${x.label}</legend><div class="flex flex-wrap gap-6">${opts.map(o => html`<label class="inline-flex items-center gap-2"><input type="radio" name="${x.key}" value="${o.value}"${o.value === v ? html` checked` : ''}> ${o.label}</label>`)}</div></fieldset>`
   })
-  return html`<form method="get" action="${action}" class="bg-white rounded-lg shadow-md p-6 mb-8 text-base text-gray-800">
+  return html`<form method="get" action="${action}"${navAttr(nav)} class="bg-white rounded-lg shadow-md p-6 mb-8 text-base text-gray-800">
   <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">${label('Keyword', html`<input type="search" name="q" value="${f.q}" maxlength="100" class="${INPUT_CLASS}">`)}${selects}</div>
   ${radios}
-  <div class="mt-6 flex items-center gap-4"><button type="submit" class="bg-red-600 text-white px-6 py-2 rounded-lg hover:bg-red-700">Search</button><a href="${action}" class="text-red-600 hover:underline">Clear</a></div>
+  <div class="mt-6 flex items-center gap-4"><button type="submit" class="bg-red-600 text-white px-6 py-2 rounded-lg hover:bg-red-700">Search</button><a href="${action}"${navAttr(nav)} class="text-red-600 hover:underline">Clear</a></div>
 </form>`
 }
 
 /** ページ送り(コードで作る部品) */
-function pager(action: string, f: Filters, pages: number): SafeHtml {
+function pager(action: string, f: Filters, pages: number, nav = ''): SafeHtml {
   if (pages <= 1) return html``
   const nums = Array.from({ length: pages }, (_, i) => i + 1)
   return html`<nav class="flex flex-wrap justify-center gap-2 mt-8" aria-label="Pages">${nums.map(n => n === f.page
     ? html`<span class="px-4 py-2 rounded bg-red-600 text-white" aria-current="page">${n}</span>`
-    : html`<a href="${searchUrl(action, f, n)}" class="px-4 py-2 rounded bg-white shadow hover:bg-gray-100">${n}</a>`)}</nav>`
+    : html`<a href="${searchUrl(action, f, n)}"${navAttr(nav)} class="px-4 py-2 rounded bg-white shadow hover:bg-gray-100">${n}</a>`)}</nav>`
 }
 
 /**
@@ -305,7 +313,7 @@ async function searchPage(cat: CategoryDef, page: RecordFull, src: NodeDef) {
     recordScope(page, [], action),
   )
   const scope = valuesScope({}, { items: shown.map(r => recordScope(r, fields, `/${cat.slug}/${r.slug}`, top)) }, top)
-  const body = renderTpl(blocksHtml(page.body), scope, { search_form: searchForm(action, filters, f), pager: pager(action, f, pages) })
+  const body = region('search', renderTpl(blocksHtml(page.body), scope, { search_form: searchForm(action, filters, f, 'search'), pager: pager(action, f, pages, 'search') }))
   // 絞り込んだ結果・2 ページ目以降は検索エンジンに載せない
   const searched = f.q !== '' || Object.keys(f.values).length > 0 || f.page > 1
   return layout({ title: page.title, body, description: excerptOf(page), noindex: searched })
@@ -355,7 +363,7 @@ async function siteSearch(listId: number) {
   const body = html`
 <main class="max-w-4xl mx-auto px-4 py-12">
   <h2 class="text-4xl font-bold mb-8">Search</h2>
-  <form method="get" action="/search" class="flex gap-2 mb-8">
+  ${region('search', html`<form method="get" action="/search" data-np-nav="search" class="flex gap-2 mb-8">
     <input type="search" name="q" value="${q}" maxlength="100" placeholder="Search activities, ramen shops…" class="flex-1 border border-gray-300 rounded px-3 py-2 bg-white" aria-label="Keyword">
     <button type="submit" class="bg-red-600 text-white px-6 py-2 rounded-lg hover:bg-red-700">Search</button>
   </form>
@@ -370,7 +378,7 @@ async function siteSearch(listId: number) {
   </div>
   ${pagesN > 1 ? html`<nav class="flex flex-wrap justify-center gap-2 mt-8" aria-label="Pages">${Array.from({ length: pagesN }, (_, i) => i + 1).map(p => p === page
     ? html`<span class="px-4 py-2 rounded bg-red-600 text-white" aria-current="page">${p}</span>`
-    : html`<a href="${url(p)}" class="px-4 py-2 rounded bg-white shadow hover:bg-gray-100">${p}</a>`)}</nav>` : ''}
+    : html`<a href="${url(p)}" data-np-nav="search" class="px-4 py-2 rounded bg-white shadow hover:bg-gray-100">${p}</a>`)}</nav>` : ''}`)}
 </main>`
   return layout({ title: q ? `Search: ${q}` : 'Search', body, noindex: true })
 }
