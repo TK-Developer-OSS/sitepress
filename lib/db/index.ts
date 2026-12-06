@@ -23,6 +23,16 @@ const MAX_LIMIT = 200
 const MAX_DEPTH = 10
 const FIXED_COLS = ['id', 'slug', 'title', 'status', 'sort', 'created_at', 'updated_at', 'published_at']
 const RESERVED_KEYS = ['id', 'slug', 'title', 'body', 'status', 'sort', 'type', 'list', 'owner', 'created_at', 'updated_at', 'published_at']
+/** 並び順の値(整数だけ。数字でない・小数・大きすぎる値は 0。Infinity を DB に渡すと例外になる) */
+/** ID の値(正の整数だけ。それ以外は 0 = 無し) */
+const idOf = (v: unknown): number => {
+  const n = Number(v)
+  return Number.isSafeInteger(n) && n > 0 ? n : 0
+}
+const sortOf = (v: unknown): number => {
+  const n = Number(v)
+  return Number.isSafeInteger(n) && Math.abs(n) <= 1_000_000_000 ? n : 0
+}
 
 // ------------------------------------------------------------------ 接続
 
@@ -123,6 +133,7 @@ async function pathOf(r: any): Promise<string> {
 }
 
 async function nodeRow(id: number): Promise<any | null> {
+  if (!Number.isSafeInteger(id) || id <= 0) return null
   const r = await c().record.findUnique({ where: { id }, select: NODE_SELECT })
   return r && r.kind !== 'item' ? r : null
 }
@@ -202,7 +213,7 @@ function cleanConfig(kind: string, cfg: any, errors: Record<string, string>): No
 /** ディレクトリ・リスト・スカラを作る。最上位にはディレクトリ(仮想データベース)しか作れない。 */
 async function createNode(d: { parent_id?: number; kind: string; slug: string; title: string; sort?: number; config?: any }): Promise<SaveResult> {
   admin('nodes.create')
-  const parentId = Number(d.parent_id ?? 0)
+  const parentId = idOf(d.parent_id ?? 0)
   const kind = d.kind
   const slug = String(d.slug ?? '').trim()
   const title = String(d.title ?? '').trim()
@@ -231,7 +242,7 @@ async function createNode(d: { parent_id?: number; kind: string; slug: string; t
   const t = now()
   return guardUnique('slug', 'This name already exists', () => c().$transaction(async (tx: any) => {
     const r = await tx.record.create({
-      data: { kind, parent_id: parentId, vdb_id: vdb, slug, title, status: 'publish', sort: Number(d.sort ?? 0) || 0, config: JSON.stringify(config), created_at: t, updated_at: t, published_at: t },
+      data: { kind, parent_id: parentId, vdb_id: vdb, slug, title, status: 'publish', sort: sortOf(d.sort ?? 0), config: JSON.stringify(config), created_at: t, updated_at: t, published_at: t },
       select: { id: true },
     })
     if (parentId === 0) await tx.record.update({ where: { id: r.id }, data: { vdb_id: r.id } })
@@ -253,7 +264,7 @@ async function updateNode(id: number, d: { title?: string; sort?: number; config
     if (!pl || pl.kind !== 'list' || pl.id === id) e.parent_list = 'Parent list not found'
   }
   if (Object.keys(e).length) return ng(e)
-  await c().record.update({ where: { id }, data: { title, sort: Number(d.sort ?? r.sort) || 0, config: JSON.stringify(config), updated_at: now() } })
+  await c().record.update({ where: { id }, data: { title, sort: sortOf(d.sort ?? r.sort), config: JSON.stringify(config), updated_at: now() } })
   return ok({ id })
 }
 
@@ -356,7 +367,7 @@ async function fieldSave(listId: number, d: any): Promise<SaveResult> {
     }
     const data = {
       key, label, input, required: !!d.required, options: JSON.stringify(options),
-      list_show: !!d.list_show, searchable: !!d.searchable, sort: Number(d.sort ?? 0) || 0,
+      list_show: !!d.list_show, searchable: !!d.searchable, sort: sortOf(d.sort ?? 0),
     }
     if (current) await tx.field.update({ where: { list_id_col: { list_id: listId, col: target } }, data })
     else await tx.field.create({ data: { ...data, list_id: listId, col: target } })
@@ -403,10 +414,10 @@ async function categoriesList(listId: number): Promise<CategoryDef[]> {
 
 async function categorySave(listId: number, d: any): Promise<SaveResult> {
   admin('categories.save')
-  const id = d.id === undefined || d.id === null || d.id === '' ? null : Number(d.id)
+  const id = d.id === undefined || d.id === null || d.id === '' ? null : idOf(d.id)
   const name = String(d.name ?? '').trim()
   let slug = String(d.slug ?? '').trim()
-  const parent = Number(d.parent_id ?? 0) || 0
+  const parent = idOf(d.parent_id ?? 0)
   const e: Record<string, string> = {}
   if (name === '' || name.length > 100) e.name = 'Must be 1–100 characters'
   if (slug === '' && name !== '' && /^[A-Za-z0-9 _-]+$/.test(name)) slug = name.replace(/[ _]+/g, '-').toLowerCase()
@@ -428,7 +439,7 @@ async function categorySave(listId: number, d: any): Promise<SaveResult> {
   if (Object.keys(e).length) return ng(e)
   return guardUnique('slug', 'This slug is already in use', () => c().$transaction(async (tx: any) => {
     const desc = String(d.description ?? '').trim().slice(0, 1000)
-    const sort = Number(d.sort ?? 0) || 0
+    const sort = sortOf(d.sort ?? 0)
     let cid = id
     if (cid === null) {
       const r = await tx.category.create({ data: { list_id: listId, parent_id: parent, slug: slug || randomSlug(), name, description: desc, sort }, select: { id: true } })
@@ -701,7 +712,7 @@ async function normalize(d: RecordInput): Promise<{ ok: boolean; errors: Record<
   // 子のリストのレコード: 親のレコード
   let owner: number | null = null
   if (list.config.parent_list) {
-    owner = Number(d.owner_id ?? 0) || null
+    owner = idOf(d.owner_id ?? 0) || null
     const o = owner ? await c().record.findUnique({ where: { id: owner }, select: { parent_id: true, kind: true } }) : null
     if (!o || o.kind !== 'item' || o.parent_id !== list.config.parent_list) e.owner_id = 'Parent record not found'
   }
@@ -720,8 +731,8 @@ async function addRevision(tx: any, id: number, kind: string, data: Normalized):
 /** 保存する。asDraft が真で、公開中のレコードなら、レコードは変えずに下書きの版だけ残す。 */
 async function save(d: RecordInput): Promise<SaveResult> {
   admin('records.save')
-  const id = d.id === undefined || d.id === null || (d.id as unknown) === '' ? null : Number(d.id)
-  const cur = id === null ? null : await c().record.findUnique({ where: { id } })
+  const id = d.id === undefined || d.id === null || (d.id as unknown) === '' ? null : idOf(d.id)
+  const cur = id === null || id === 0 ? null : await c().record.findUnique({ where: { id } })
   if (id !== null && (!cur || cur.kind !== 'item' || cur.parent_id !== Number(d.list_id))) return ng({ id: 'Record not found' })
   if (cur && cur.status === 'trash') return ng({ id: 'You cannot edit a record in the Trash' })
   const list = await listNode(Number(d.list_id))
@@ -947,7 +958,9 @@ async function userUpdateSelf(d: { display_name: string; current?: string; passw
   const pw = String(d.password ?? '')
   const data: Record<string, string> = { display_name: name }
   if (pw !== '') {
-    if (!auth.verify(String(d.current ?? ''), u.password_hash)) e.current = 'The current password is not correct'
+    // 保存できるパスワードは 72 バイトまで。長すぎる値は照合に渡さない(auth は 1024 バイトを超えると TypeError で 500 になる)
+    const cur = String(d.current ?? '')
+    if (cur.length > 256 || !auth.verify(cur, u.password_hash)) e.current = 'The current password is not correct'
     const pe = passwordError(pw, u.login)
     if (pe) e.password = pe
     else if (pw !== String(d.confirm ?? '')) e.confirm = 'The passwords do not match'
@@ -1008,6 +1021,7 @@ async function apiKeyCreate(name: string): Promise<SaveResult & { token?: string
 /** 鍵を取り消す(行を消す。その鍵はすぐ使えなくなる) */
 async function apiKeyRevoke(id: number): Promise<boolean> {
   admin('apiKeys.revoke')
+  if (!Number.isSafeInteger(id) || id <= 0) return false // フォームの id が数字でない(NaN など)ときは「見つからない」
   return (await c().apiKey.deleteMany({ where: { id } })).count > 0
 }
 
@@ -1076,6 +1090,7 @@ async function connectorsList(): Promise<ConnectorDef[]> {
 /** 閉じる(行を消す。その URL と鍵はすぐ使えなくなる) */
 async function connectorRevoke(id: number): Promise<boolean> {
   admin('connectors.revoke')
+  if (!Number.isSafeInteger(id) || id <= 0) return false // フォームの id が数字でない(NaN など)ときは「見つからない」
   return (await c().connector.deleteMany({ where: { id } })).count > 0
 }
 

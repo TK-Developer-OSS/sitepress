@@ -19,7 +19,9 @@ export async function render() {
   let login = ''
   if (request.method === 'POST') {
     login = str(request.body.log).trim().slice(0, 64)
-    const r = auth.login(login, str(request.body.pwd), await db.users.forLogin(login))
+    // 保存できるパスワードは 72 バイトまで。長すぎる値は空として照合する(失敗の 1 回に数える。auth は 1024 バイトを超えると TypeError)
+    const pwd = str(request.body.pwd)
+    const r = auth.login(login, pwd.length > 256 ? '' : pwd, await db.users.forLogin(login))
     if (r === 0) redirect(next, 303)
     error = r < 0 ? 'The user name or password is incorrect.' : `Too many failed attempts. Try again in ${Math.ceil(r / 60)} minute${r > 60 ? 's' : ''}.`
   }

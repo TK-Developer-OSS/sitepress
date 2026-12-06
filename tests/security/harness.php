@@ -620,7 +620,34 @@ check('D-17', 'お店 3 軒は残っている', (int)$pdo->query("SELECT COUNT(*
 echo "-- E. 守りの土台(ヘッダー・Cookie・CSRF)\n";
 [$s, $h] = $pub('/search?q=a');
 check('E-1', 'X-Content-Type-Options: nosniff・X-Frame-Options: DENY', ($h['x-content-type-options'] ?? '') === 'nosniff' && ($h['x-frame-options'] ?? '') === 'DENY', $h);
-echo (isset($h['content-security-policy']) ? 'info  ' : 'INFO  ') . '[E-2] Content-Security-Policy(公開側): ' . ($h['content-security-policy'] ?? '未設定(多層防御。NG には数えない。要確認事項)') . "\n";
+// E-2 CSP(2026-12-06 追加): 全ページに付き、インラインの script は応答ごとの nonce の付いたものだけ。on* のイベント属性は使わない
+$cspProblems = static function (array $resp): array {
+    [$st, $hd, $bd] = $resp;
+    $csp = (string)($hd['content-security-policy'] ?? '');
+    $bad = [];
+    if (!preg_match("/script-src 'self' 'nonce-([A-Za-z0-9_-]{16,})'/", $csp, $m) || str_contains($csp, 'unsafe-inline\'; img') && preg_match("/script-src[^;]*unsafe-inline/", $csp)) {
+        return ["CSP: $csp"];
+    }
+    $nonce = $m[1];
+    $d = new DOMDocument();
+    @$d->loadHTML('<?xml encoding="UTF-8">' . $bd, LIBXML_NOERROR);
+    foreach ($d->getElementsByTagName('script') as $sc) {
+        if ($sc->getAttribute('src') === '' && $sc->getAttribute('nonce') !== $nonce) {
+            $bad[] = 'inline script without the nonce: ' . substr($sc->textContent, 0, 60);
+        }
+    }
+    foreach ((new DOMXPath($d))->query('//@*[starts-with(name(), "on")]') as $at) {
+        $bad[] = 'event attribute ' . $at->nodeName . ' on <' . $at->parentNode->nodeName . '>';
+    }
+    return $bad;
+};
+foreach (['公開: トップ' => $pub('/'), '公開: 検索' => $pub('/search?q=a'), '公開: 検索ページ' => $pub('/ramen/search?q=a'), '公開: 詳細' => $pub('/ramen/alpha'),
+          '公開: 404' => $pub('/no-such-page'), '管理: ログイン' => http('GET', "$H$admin/login"), '管理: ダッシュボード' => $browser('GET', "$admin/"),
+          '管理: レコード' => $browser('GET', "$admin/records?list=$shops"), '管理: 項目' => $browser('GET', "$admin/fields?list=$shops"),
+          '管理: メディア' => $browser('GET', "$admin/media"), '管理: AI の入口' => $browser('GET', "$admin/ai-access"), '管理: プロフィール' => $browser('GET', "$admin/profile")] as $label => $resp) {
+    $pr = $cspProblems($resp);
+    check('E-2', "CSP: $label(nonce の無いインライン script・on* 属性なし)", $pr === [], $pr);
+}
 [$s] = $browser('POST', "$admin/profile", ['display_name' => 'no token']);
 check('E-4', 'CSRF トークンなしの POST は 403', $s === 403, $s);
 [, , $b] = $browser('GET', "$admin/profile");
@@ -636,16 +663,52 @@ foreach (['/sitepress/config.php', '/sitepress/lib/db/config.ts', '/sitepress/sc
     check("E-8/$i", "Apache: ソース $u は 403/404 で中身を返さない", in_array($s, [403, 404], true) && !str_contains($b, '<?php') && !str_contains($b, 'datasource') && !str_contains($b, 'model Record'), $s);
 }
 
+// ================================================================ G. 不正な数値・壊れた状態で 500 にしない(2026-12-06 追加。ZAP の 2 回目の検査で見つけた 500 から)
+echo "-- G. 不正な数値・壊れた状態で 500 にしない\n";
+// 判定は「500 でない」ではなく「200〜499」(接続が切れた 0 を合格にしない)
+// G-1 ai-access の取り消し・接続を閉じる: id が数字でない・Infinity でも「見つからない」(以前は NaN を DB に渡して 500)
+foreach (['abc', '1e999', 'Infinity', '-1', '0', '1.5', ''] as $i => $v) {
+    [$s] = $post("$admin/ai-access", ['do' => 'revoke', 'id' => $v]);
+    [$s2] = $post("$admin/ai-access", ['do' => 'close', 'id' => $v]);
+    check("G-1/$i", "ai-access の revoke・close に id=" . json_encode($v) . " → 500 にしない", $s === 303 && $s2 === 303, [$s, $s2]);
+}
+// G-2 並び順(sort)・親(parent_id)に Infinity・数字でない値(以前は Infinity が DB に渡って例外になり得た)
+foreach (['1e999', 'abc', '-1e999', '99999999999999999999'] as $i => $v) {
+    [$s] = $post("$admin/vdbs", ['slug' => "gvdb$i", 'title' => "G vdb $i", 'sort' => $v]);
+    [$s2] = $post("$admin/fields?list=$shops", ['key' => "gnum$i", 'label' => "G $i", 'input' => 'text', 'sort' => $v]);
+    [$s3] = $post("$admin/categories?list=$articles", ['name' => "G cat $i", 'slug' => "gcat$i", 'parent_id' => $v, 'sort' => $v]);
+    [$s4] = $post("$admin/dir?id=$vid", ['kind' => 'list', 'slug' => "glist$i", 'title' => "G list $i", 'sort' => $v, 'has_body' => '1']);
+    check("G-2/$i", "sort・parent_id=" . json_encode($v) . "(vdbs・fields・categories・dir)→ 500 にしない", array_filter([$s, $s2, $s3, $s4], static fn($x) => $x < 200 || $x >= 500) === [], [$s, $s2, $s3, $s4]);
+}
+// G-3 レコードの保存: id・list_id が数字でない・Infinity
+foreach (['1e999', 'abc'] as $i => $v) {
+    [, , $b] = $browser('GET', "$admin/edit?list=$shops");
+    [$s] = $browser('POST', "$admin/edit?list=$shops", ['_csrf' => $csrf($b), 'id' => $v, 'list_id' => $v, 'title' => 'G rec', 'slug' => "grec$i", 'do' => 'draft']);
+    check("G-3/$i", "レコードの保存に id・list_id=" . json_encode($v) . " → 500 にしない", $s >= 200 && $s < 500, $s);
+}
+// G-5 とても長いパスワード(ZAP の 3 回目の BufferOverflow で、プロフィールの今のパスワードに 2,000 文字超を送られて 500 になった。auth は 1024 バイトまで)
+$long = str_repeat('A', 2100);
+[, , $b] = $browser('GET', "$admin/profile");
+[$s, , $b] = $browser('POST', "$admin/profile", ['_csrf' => $csrf($b), 'display_name' => 'Admin', 'current' => $long, 'password' => 'G5-newpass-x', 'confirm' => 'G5-newpass-x']);
+check('G-5/1', 'プロフィールの今のパスワードに 2,100 文字 → 200 で「違う」と出す(パスワードは変わらない)', $s === 200 && str_contains($b, 'The current password is not correct'), $s);
+[, , $b] = $browser('GET', "$admin/profile");
+[$s, , $b] = $browser('POST', "$admin/profile", ['_csrf' => $csrf($b), 'display_name' => 'Admin', 'current' => $pass, 'password' => $long, 'confirm' => $long]);
+check('G-5/2', '新しいパスワードに 2,100 文字 → 200 で「長すぎる」と出す', $s === 200 && str_contains($b, '72 bytes or fewer'), $s);
+
 // ================================================================ F. アクセス制御・認証・SSRF
 echo "-- F. アクセス制御・認証・SSRF\n";
-// ここまでのテストでログインの失敗を重ねている(試行回数は IP ごとにも数える)。F の頭で写しの記録だけを消す
-foreach (glob("$tmp/data/auth/*.json") ?: [] as $f) {
-    unlink($f);
-}
 $login = static function (string $jarFile, string $lg, string $pw) use ($H, $admin, $csrf): array {
     [, , $b] = http('GET', "$H$admin/login", null, [], $jarFile);
     return http('POST', "$H$admin/login", http_build_query(['_csrf' => $csrf($b), 'log' => $lg, 'pwd' => $pw]), ['Content-Type: application/x-www-form-urlencoded'], $jarFile);
 };
+// G-5/3(ログインの手順を使うのでここで行う。下で試行回数の記録を消す)
+[$s, , $b] = $login("$tmp/cookies-g5.txt", 'nosuchuser_g5', $long);
+// ここまでのテストで同じ IP の失敗が重なっているので、「違う」か「回数の制限」のどちらかが出ればよい(500 にしないことを見る)
+check('G-5/3', 'ログインのパスワードに 2,100 文字 → 200 で「違う」か「回数の制限」を出す', $s === 200 && (str_contains($b, 'The user name or password is incorrect') || str_contains($b, 'Too many failed attempts')), $s);
+// ここまでのテストでログインの失敗を重ねている(試行回数は IP ごとにも数える)。F の頭で写しの記録だけを消す
+foreach (glob("$tmp/data/auth/*.json") ?: [] as $f) {
+    unlink($f);
+}
 // ---- F-1 公開側から下書き・ゴミ箱・下書きの版が見えない
 $saveRec($shops, ['title' => 'Secret Draft Shop', 'slug' => 'secretdraft', 'body' => '<p>DRAFTBODY</p>', 'do' => 'draft']);
 $trashId = $saveRec($shops, ['title' => 'Trashed Shop', 'slug' => 'trashed', 'body' => '<p>TRASHBODY</p>'])[2];
@@ -860,6 +923,13 @@ $n = (int)$pdo->query('SELECT COUNT(*) FROM users')->fetchColumn();
 check('F-10/1', '本番の設定(SITEPRESS_DEBUG なし)では、ユーザーが 0 人でも admin / admin を作らず、入れない', $s !== 303 && $n === 0, [$s, $n]);
 $vh = @file_get_contents('/etc/httpd/conf.d/vhost.conf');
 echo 'INFO  [F-10/2] 手元の Apache の SITEPRESS_DEBUG: ' . (is_string($vh) ? (preg_match('/SetEnv\s+SITEPRESS_DEBUG\s+(\S+)/', $vh, $mm) ? $mm[1] . '(検証用。本番の vhost には書かないこと)' : 'なし') : '読めない') . "\n";
+
+// G-4 詳細ページの項目 source を消しても、サイト内検索が落ちない(ZAP の検査で項目を消され、/search が 500 になった)。最後に行う(項目を消すので)
+$pdo->exec("DELETE FROM fields WHERE key = 'source'");
+foreach (['/search?q=a', '/search?q=%2B', '/search?q=%3C', '/search?q=%00'] as $i => $u) {
+    [$s] = $pub($u);
+    check("G-4/$i", "項目 source が無い状態で $u → 500 にしない", $s === 200, $s);
+}
 
 echo "\n{$passed} passed, {$fails} failed\n";
 if ($ngList) {

@@ -343,8 +343,9 @@ async function siteSearch(listId: number) {
       if (r.fields.source) continue // 詳細ページ・検索ページの記事はテンプレートなので出さない(中身は下で読み込み元から探す)
       hits.push({ title: r.title, url: r.slug === c.slug ? `/${c.slug}` : `/${c.slug}/${r.slug}`, excerpt: ex(r), kind: c.name })
     }
-    // 詳細ページの読み込み元(例 ラーメン店)
-    for (const d of (await db.records.find({ list: listId, where: { source: { ne: null } }, limit: 20 })).items) {
+    // 詳細ページの読み込み元(例 ラーメン店)。項目 source が無いリストでは探さない(管理画面で項目を消しても検索が落ちないように)
+    const hasSource = (await db.fields.list(listId)).some(f => f.key === 'source')
+    for (const d of hasSource ? (await db.records.find({ list: listId, where: { source: { ne: null } }, limit: 20 })).items : []) {
       const c = d.categories[0]
       if (!c || d.fields.view === 'search') continue
       const src = await sourceList(d)

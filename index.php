@@ -45,6 +45,12 @@ use Sitepress\Session;
     header('X-Content-Type-Options: nosniff');
     header('X-Frame-Options: DENY');
     header('Referrer-Policy: strict-origin-when-cross-origin');
+    // CSP: script は自分のサイトのものと、この応答の nonce の付いたもの(NodePHP の Stream が差し込む script)だけ。
+    // style はインラインを許す(Tailwind の Play CDN が <style> を作り、テンプレートにも style 属性がある)。
+    // form-action は付けない(claude.ai のコネクターの許可の画面は、送信のあと claude.ai へ転送する。Chrome は転送先も form-action で止める)
+    $nonce = rtrim(strtr(base64_encode(random_bytes(18)), '+/', '-_'), '=');
+    header("Content-Security-Policy: default-src 'self'; script-src 'self' 'nonce-{$nonce}'; style-src 'self' 'unsafe-inline'; "
+        . "img-src 'self' data: https:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'");
     header_remove('X-Powered-By');
 
     // テストページへのリンク。検証用の設定のとき、全ページ(公開画面・管理画面・テストページ・エラーの画面)のフッターに入口が必ず差し込む
@@ -109,6 +115,13 @@ use Sitepress\Session;
     $siteUrl = rtrim((string)($config['site_url'] ?? ''), '/');
     if ($siteUrl !== '' && !preg_match('#^https?://[A-Za-z0-9.\-]+(:\d+)?$#', $siteUrl)) {
         $fail(500, 'Internal Server Error', 'config.php: site_url must be like https://example.com');
+    }
+    // Tailwind CSS(vendor/tailwindcss。CDN から読まない)。public_html/assets/tailwind.js があれば Web サーバーが直接返すので、ここには来ない
+    if ($path === '/assets/tailwind.js') {
+        header('Content-Type: text/javascript; charset=UTF-8');
+        header('Cache-Control: public, max-age=86400');
+        readfile(__DIR__ . '/vendor/tailwindcss/tailwind.js');
+        return;
     }
     // robots.txt(管理画面のパスは書かない。書くと場所を教えることになる)
     if ($path === '/robots.txt') {
@@ -343,7 +356,7 @@ use Sitepress\Session;
 
     // ---- 実行
     // 出力は NodePHP の Stream に任せる(defer は流して出力、部分の要求には region の中身だけ)
-    $send = static function (mixed $page) use ($isAdmin, $testLinks): void {
+    $send = static function (mixed $page) use ($isAdmin, $testLinks, $nonce): void {
         ob_end_clean();
         if ($isAdmin) {
             header('Cache-Control: no-store');
@@ -367,7 +380,7 @@ use Sitepress\Session;
         }
         (new Stream(
             null,
-            null,
+            $nonce,
             static fn(string $m) => error_log('sitepress: defer failed: ' . $m),
             '<p class="np-error" role="alert">この部分を表示できませんでした。</p>',
         ))->send($page, Stream::requestedRegion());

@@ -2,6 +2,11 @@
 (function () {
   'use strict';
 
+  // ---- 読み取り専用の欄(API の鍵・URL)はフォーカスで全選択する(CSP のため onfocus の属性は使わない)
+  document.addEventListener('focusin', function (e) {
+    if (e.target.matches && e.target.matches('input[data-select-on-focus]')) e.target.select();
+  });
+
   // ---- 確認ダイアログ(削除など)
   document.addEventListener('click', function (e) {
     var el = e.target.closest('[data-confirm]');

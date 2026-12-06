@@ -31,7 +31,7 @@ export async function render() {
 ${files.length === 0 ? html`<p>No images yet.</p>` : html`<div class="media-grid">${files.map(f => html`
   <figure class="media-item">
     <a class="thumb" href="${f.url}" target="_blank" rel="noopener"><img src="${f.url}" alt="" loading="lazy"></a>
-    <input type="text" value="${f.url}" readonly aria-label="Image URL" onfocus="this.select()">
+    <input type="text" value="${f.url}" readonly aria-label="Image URL" data-select-on-focus>
     <span class="meta">${f.width} × ${f.height} · ${fmtSize(f.size)}</span>
     <form method="post" action="${adminUrl('media')}" class="inline">${HTML.csrfField()}<input type="hidden" name="name" value="${f.name}"><button type="submit" name="do" value="delete" class="${button({ intent: 'link', tone: 'danger' })}" data-confirm="Delete this image? Pages that use it will show a broken image.">Delete</button></form>
   </figure>`)}</div>`}`

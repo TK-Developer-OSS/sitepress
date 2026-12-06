@@ -124,7 +124,7 @@ php tests/security/harness.php          # 作業用のディレクトリは <サ
 | ID | 内容 | 期待 |
 |---|---|---|
 | E-1 | `X-Content-Type-Options: nosniff`・`X-Frame-Options: DENY` | あり |
-| E-2 | `Content-Security-Policy`(公開側) | 情報として記録(NG に数えない) |
+| E-2 | `Content-Security-Policy`(公開側 5 ページ・管理画面 7 ページ) | `script-src` が `'self'` と応答ごとの nonce だけ。nonce の無いインラインの script と `on*` のイベント属性が無い(DOM で調べる)(2026-12-06 に情報から判定に変更) |
 | E-3 | セッションの Cookie(ログイン前・後) | HttpOnly・SameSite=Lax |
 | E-3b | ログインの前後でセッション ID が変わる | 変わる |
 | E-4, E-5 | CSRF トークンなし・別のサイトの Origin の POST | 403 |
@@ -161,6 +161,18 @@ F の頭で、写しの試行回数の記録(`<作業用>/data/auth`)を消す(A
 | F-9 | ログインの失敗 5 回のあと、正しいパスワード | 入れない(15 分) |
 | F-10 | ユーザーが 0 人で、検証用の設定(`SITEPRESS_DEBUG=1`)ではないとき、admin / admin | 作らない・入れない |
 
+### G. 数値でない値・範囲外の値(ZAP の検査で見つけた 500 の再発防止)
+
+ZAP(2026-12-06)が管理画面に送った `1e999`・`abc` などの値で 500 が出た。それを入口ごとに送る。
+
+| ID | 内容 | 期待 |
+|---|---|---|
+| G-1 | AI Access の鍵・コネクターの取り消し(revoke・close)の `id` に `abc`・`1e999`・`Infinity`・`-1`・`0`・`1.5`・空 | 303(何も起きない) |
+| G-2 | 仮想データベース・項目・カテゴリー・ディレクトリの保存の `sort`・`parent_id` に `1e999`・`abc`・`-1e999`・`99999999999999999999` | 200〜499(500 にならない) |
+| G-3 | レコードの保存の `id`・`list_id` に同じ値 | 200〜499 |
+| G-4 | `source` の項目が無い仮想データベースで、サイト内検索(`q=a`・`+`・`<`・`%00`) | 200 |
+| G-5 | とても長いパスワード(2,100 文字): プロフィールの今のパスワード・新しいパスワード、ログイン | 200 で「違う」「長すぎる」(ログインは「違う」か回数の制限)を出す。500 にしない |
+
 ## 結果(2026-12-05)
 
 **225 passed, 0 failed**(PHP 8.3.6・組み込みサーバー・SQLite。E-8 だけ手元の Apache 2.4)
@@ -178,20 +190,31 @@ XSS と SQL インジェクションは、試したすべての入口で**通ら
 
 ### F を足したときの結果(2026-12-05)
 
-**256 passed, 0 failed**(F を足した直後は 254 passed, 2 failed。その 2 件は直した)。途中の NG のうち 4 件は、テストの期待値の誤りだったので直した(検索語そのものが画面に出るのを漏れと見た、無い画面の 404、など)。
+**268 passed, 0 failed**(2026-12-06、E-2 を判定に変えて 12 件増。最初の実行で管理画面のメディアの `onfocus` を 1 件見つけて直した。それまでは 256 passed。F を足した直後は 254 passed, 2 failed。その 2 件は直した)。途中の NG のうち 4 件は、テストの期待値の誤りだったので直した(検索語そのものが画面に出るのを漏れと見た、無い画面の 404、など)。
 
 | ID | 内容 | 直したこと |
 |---|---|---|
 | F-3/7 | パスワードを変えても、ほかの場所のセッションはそのまま使えた。`core/Auth.php` の `user()` はセッションの中身だけを見て、パスワードの変更を知らなかった(OWASP ASVS 3.3) | ユーザーごとの「セッションの世代」を `data/auth/` のファイル(`*.gen`。試行回数の記録 `*.json` とは別)に持つ。ログインのときの世代をセッションに入れ、`user()` のたびに照らす(DB は引かず、小さなファイルを 1 つ読むだけ)。パスワードを変えると世代を 1 つ進め、本人のセッションだけ新しい世代に合わせる(F-3/6 で本人は続く) |
 | F-6/2 | NodePHP の fetch を「どこでも(`*`)」で許したとき、IPv4 を IPv6 の形で書いた内部のアドレス(`[::ffff:127.0.0.1]`・`[::ffff:a9fe:a9fe]` = 169.254.169.254)と `100.64.0.0/10` が検査を通った | `nodephp/web/Fetch.php` に `Fetch::internal()` を足した。IPv4 を含む IPv6 の形(`::ffff:0:0/96`・`::/96`・`::ffff:0:0:0/96`・6to4 の `2002::/16`)は中の IPv4 を取り出して同じ検査にかける。NAT64(`64:ff9b::/96`・`64:ff9b:1::/48`)・Teredo(`2001::/32`)・マルチキャストは断る。IPv4 は `100.64.0.0/10`・`192.0.0.0/24`・`198.18.0.0/15`・`224.0.0.0/4` も内部とする。AAAA だけを持つ名前は、今までどおり cannot resolve で断る(安全側)。`work/git/nodephp` にも同じ変更を写した |
 
+### G を足したときの結果(2026-12-06)
+
+**288 passed, 0 failed**(sitepress の tests/run.php 176・tests/mcp/harness.php 84 も合格)。G-5 は ZAP の 3 回目で見つけた 500 から足した(それまでは 285 passed)。
+
+| ID | 内容 | 直したこと |
+|---|---|---|
+| G-1〜3 | `Number('1e999')` は Infinity、`Number('abc')` は NaN。それがそのまま DB に渡り、NodePHP が「NaN or Infinity cannot be passed」を投げて 500 になっていた | `lib/db/index.ts` に `idOf()`(正の安全な整数でなければ 0)と `sortOf()`(±10 億を超えるか整数でなければ 0)を足し、`sort`・`parent_id`・`owner_id`・レコードの `id` をこれで読む。`nodeRow`・鍵とコネクターの取り消しは、正の安全な整数でない `id` を DB に渡さない |
+| G-5 | プロフィールの「今のパスワード」に 1024 バイトを超える値を送ると、PHP の auth が TypeError を投げて 500 になった(ZAP の BufferOverflow のルール。パスワードは変わらない)。ログインも同じ | 保存できるパスワードは 72 バイトまでなので、256 文字を超える値は照合に渡さず「違う」とする(`lib/db/index.ts` の `userUpdateSelf`、`admin/pages/login.ts`。ログインは空として照合し、失敗の 1 回に数える) |
+| G-4 | `source` の項目が無い仮想データベースで、検索が無い列を引いて 500 になっていた | `routes/content.ts` の `siteSearch` で、項目に `source` があるときだけ引く |
+| (NodePHP) | 直す前のコードで G を流すと、500 ではなく **PHP ごと落ちた**(PHP 8.3.6、Segmentation fault)。NaN を DB に渡すと、TS の try/catch の中でも落ちる。DB の窓口(`nodephp/db/Native.php`)が値の変換に `self::keep(...)`(first-class callable)を渡していて、変換の途中の throw で PHP の内部が壊れる。PHP 8.4 では 500 で済んでいた | `self::keep(...)` を普通のクロージャ `static fn($v) => self::keep($v)` に変えた。NodePHP の `tests/db/security.ts` に where・data の NaN・Infinity、関数の値を足した(直す前は落ちて失敗、直した後は合格)。`work/git/nodephp` にも写した |
+
 ### 報告事項(NG に数えない)
 
-1. **CSP が無い(E-2)**。公開側・管理画面とも `Content-Security-Policy` を出していない。いまはエスケープとサニタイズで防げているが、多層防御として入れるかは要相談。インラインのスクリプト(NodePHP の Stream)があるので、入れるなら nonce が要る。
+1. ~~**CSP が無い(E-2)**~~ → 2026-12-06 対応(TK 決定)。`index.php` が全応答に CSP を付け、NodePHP の Stream の script には応答ごとの nonce を付ける。style はインラインを許す(Tailwind の Play CDN が `<style>` を作るため)。`form-action` は付けない(claude.ai のコネクターの許可の画面は送信後に claude.ai へ転送し、Chrome は転送先も止めるため)。管理画面の `onfocus="this.select()"`(ai-access・media)は `data-select-on-focus` と admin.js に置き換えた。あわせて、Tailwind を CDN(`cdn.tailwindcss.com`。ZAP の指摘: SRI なし・他ドメインの script)から読むのをやめ、`vendor/tailwindcss/tailwind.js`(3.4.17、MIT)を `/assets/tailwind.js` で出す(`public_html/assets/` に写しがあれば Web サーバーが直接返す)。
 2. **管理画面のエディターの「ビジュアル」切り替え**(`admin/assets/admin.js`)は、テキストの欄の値を `innerHTML` に入れる。保存された本文はサニタイズ済みなので、他人が仕込んだものは動かない。ただし、管理者が自分で欄に貼った HTML は、切り替えた瞬間にそのブラウザで動く(自分にだけ効く XSS)。他人から渡された HTML を貼らせる手口には弱い。`<template>` に入れてから描く、などで避けられる。
 3. **ログインの `next=` に `../` を含むパス**(例 `/<管理画面>/../../x`)は、そのまま戻り先として受け付ける。ブラウザが同じサイトの `/x` に直すだけなので、外のサイトへは飛ばない(オープンリダイレクトではない)。
 4. **GIF にスクリプトを混ぜたもの**(先頭が正しい GIF)はアップロードできる。`image/gif` として出るうえ、アップロード先の `.htaccess` で `nosniff` と CSP を付けているので、実行はされない。
-5. **HSTS が無い(F-8)**。手元は HTTP なので出せないが、本番の HTTPS では Apache か入口で `Strict-Transport-Security` を出すかを要確認。
+5. **HSTS が無い(F-8)**。手元は HTTP なので出せない。本番の Web サーバー(HTTPS の入口の後ろの Apache など)で `Strict-Transport-Security` を出す(2026-12-06 TK 決定。静的ファイルの `X-Content-Type-Options` もあわせて Apache で付ける)。
 6. **手元の Apache は `SITEPRESS_DEBUG=1`(F-10/2)**。この設定でユーザーが 0 人のときだけ admin / admin を自動で作る。本番の vhost には書かないこと(インストーラーの手順にも明記したい)。
 7. 管理画面の無い画面は、ログインの前に 404 を返す(F-2/1)。管理画面のパスそのものは `/<管理画面>` の 302 でわかるので、これで余分に漏れることはない。
 

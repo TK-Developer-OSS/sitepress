@@ -48,7 +48,7 @@ export async function render() {
   const body = html`
 <p>AI tools such as Claude Code can read and edit this site through the MCP endpoint below, without using these screens. Every request needs an API key. Saves go through the same checks as the admin (sanitizing, validation and revisions).</p>
 <table class="form-table">
-  <tr><th scope="row">Endpoint</th><td><input type="text" class="large-text code" value="${endpoint}" readonly aria-label="Endpoint URL" onfocus="this.select()"><p class="description">Streamable HTTP (JSON responses). Keep this URL private: it contains the admin path.</p></td></tr>
+  <tr><th scope="row">Endpoint</th><td><input type="text" class="large-text code" value="${endpoint}" readonly aria-label="Endpoint URL" data-select-on-focus><p class="description">Streamable HTTP (JSON responses). Keep this URL private: it contains the admin path.</p></td></tr>
 </table>
 ${created ? keyCreated(created) : ''}
 
@@ -124,7 +124,7 @@ function clock(t: number): string {
 }
 
 function connectorIssued(k: { url: string; clientId: string; clientSecret: string; expiresAt: number }): SafeHtml {
-  const field = (label: string, v: string) => html`<tr><th scope="row">${label}</th><td><input type="text" class="large-text code" value="${v}" readonly aria-label="${label}" onfocus="this.select()"></td></tr>`
+  const field = (label: string, v: string) => html`<tr><th scope="row">${label}</th><td><input type="text" class="large-text code" value="${v}" readonly aria-label="${label}" data-select-on-focus></td></tr>`
   return html`<div class="notice notice-success" role="status">
   <p><strong>Connection issued. Open until ${clock(k.expiresAt)}.</strong> Copy these now: the secret is not stored and will not be shown again.</p>
   <table class="form-table">${field('Server URL', k.url)}${field('OAuth Client ID', k.clientId)}${field('OAuth Client Secret', k.clientSecret)}</table>
@@ -140,6 +140,6 @@ function keyCreated(k: { name: string; token: string }): SafeHtml {
   return html`<div class="notice notice-success" role="status">
   <p><strong>Key created: ${k.name}</strong></p>
   <p>Copy it now. It is not stored and will not be shown again.</p>
-  <p><input type="text" class="large-text code" value="${k.token}" readonly aria-label="New API key" onfocus="this.select()"></p>
+  <p><input type="text" class="large-text code" value="${k.token}" readonly aria-label="New API key" data-select-on-focus></p>
 </div>`
 }

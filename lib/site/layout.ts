@@ -76,7 +76,7 @@ ${o.noindex ? html`<meta name="robots" content="noindex">` : html`<link rel="can
 ${description ? html`<meta property="og:description" content="${description}">` : ''}
 <meta property="og:url" content="${absUrl(path)}">
 ${image ? html`<meta property="og:image" content="${absUrl(image)}"><meta name="twitter:card" content="summary_large_image">` : html`<meta name="twitter:card" content="summary">`}
-<script src="https://cdn.tailwindcss.com"></script>
+<script src="/assets/tailwind.js"></script>
 </head>
 <body class="bg-gray-100 text-gray-900">
 <header class="bg-white shadow-sm sticky top-0 z-50">
